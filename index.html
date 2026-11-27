@@ -649,7 +649,7 @@ function refine(code, n, sx, sy){
 /* ----- punch detector (per glove) ----- */
 const mkDet = () => ({guard:null, state:'ready', lastSeen:-9, prev:null, peak:null, pend:null, trigT:0, coolT:0, lastPunchT:-9, lastF:null, prevR:1});
 const det = {L:mkDet(), R:mkDet()};
-function thresholds(){ const s = (E ? E.p : prof()).sens || 1; return {r:1 + 0.45/s, dx:1.0/s, up:1.1/s, sp:1.1/s, mv:0.32/s}; }
+function thresholds(){ const p = E ? E.p : prof(), s = p.sens || 1; return {r:1 + 0.45/s, dx:1.0/s, up:1.1/s, sp:1.1/s, mv:0.32/s, easy:p.level === 'kid'}; } // kid profiles keep the original, looser punch check
 let fps = 30, lastFT = 0; // measured camera frame rate
 
 function updDet(d, b, t, o, th){
@@ -673,7 +673,7 @@ function updDet(d, b, t, o, th){
     if (trig && t - d.lastPunchT > 0.16) {
       if (o.state === 'ready' && o.lastF && bodyMove(f, o.lastF, th)) { // whole body moved, not a punch
         d.guard = {x:b.x, y:b.y, a:b.a}; d.pend = null; if (o.prev) o.guard = {x:o.prev.x, y:o.prev.y, a:o.guard ? o.guard.a * (o.lastF.r || 1) : 1};
-      } else if (!d.pend && fps >= 22) { d.pend = {t, r:f.r, dx:f.dx, up:-f.dy, mv, x:b.x, y:b.y}; } // wait one more frame: a 1-frame blip is color flicker, not a punch
+      } else if (!d.pend && fps >= 22 && !th.easy) { d.pend = {t, r:f.r, dx:f.dx, up:-f.dy, mv, x:b.x, y:b.y}; } // wait one more frame: a 1-frame blip is color flicker, not a punch
       else if (d.pend && !(f.r - 1 > (th.r - 1)*0.6 || Math.abs(f.dx) > th.dx*0.6 || -f.dy > th.up*0.6)) { d.pend = null; } // glove snapped back = flicker
       else { const p0 = d.pend || {t, r:f.r, dx:f.dx, up:-f.dy, mv, x:b.x, y:b.y}; d.pend = null;
         d.state = 'peak'; d.trigT = p0.t; d.peak = {r:Math.max(p0.r, f.r), dx:Math.abs(f.dx) > Math.abs(p0.dx) ? f.dx : p0.dx, up:Math.max(p0.up, -f.dy), mv:Math.max(p0.mv, mv), x:b.x, y:b.y}; }
@@ -711,7 +711,8 @@ function finalize(d, t, th){
   d.state = 'cool'; d.coolT = t; // must come back to guard before this hand can score again
   // A real punch has to actually extend (grow toward the camera, swing sideways, or drive up) AND get there fast.
   // A resting guard hand that twitches, drifts, or flickers fails one of these and is ignored.
-  if (best < 1 || pk.mv < th.mv) return null;
+  if (th.easy) { if (best < 0.8) type = 'straight'; } // kids: any quick move counts
+  else if (best < 1 || pk.mv < th.mv) return null;
   d.lastPunchT = d.trigT;
   return {t:d.trigT, type, x:pk.x, y:pk.y, str:best};
 }
