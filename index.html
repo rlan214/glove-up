@@ -195,7 +195,7 @@ input[type=range]{width:100%}
     <h2 id="sTitle">Workout</h2>
     <ul>
       <li>Mount the phone or iPad on a <b>tripod at chest height</b>, <b>6–8 ft away</b>, screen facing you.</li>
-      <li><b>Make sure you can see yourself</b> — head to waist, both gloves on screen. <b>You are the target</b>: the targets appear on your own reflection, like punching at a mirror.</li>
+      <li><b>Make sure you can see yourself</b> — head to waist, both gloves on screen (phone upright or sideways both work). Targets are placed from your head and shoulders, so they fit any size boxer. <b>You are the target</b>: the targets appear on your own reflection, like punching at a mirror.</li>
       <li>Gloves up in guard: <b style="color:var(--green)">green on left</b>, <b style="color:var(--yellow)">yellow on right</b>.</li>
       <li>Avoid green or yellow shirts, and keep the room bright.</li>
     </ul>
@@ -589,7 +589,7 @@ async function startCamera(){
     stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'user', width:{ideal:640}, height:{ideal:480}, frameRate:{ideal:30}}, audio:false});
     video.srcObject = stream; await video.play().catch(()=>{});
     if (!video.videoWidth) await new Promise(r => video.addEventListener('loadedmetadata', r, {once:true}));
-    setupDims(); return true;
+    setupDims(); initPose(); return true;
   } catch(e) { toast('Camera blocked — allow camera access for this site'); return false; }
 }
 function stopCamera(){ if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } }
@@ -647,29 +647,37 @@ function refine(code, n, sx, sy){
 }
 
 /* ----- punch detector (per glove) ----- */
-const mkDet = () => ({guard:null, state:'ready', lastSeen:-9, prev:null, peak:null, trigT:0, coolT:0, lastPunchT:-9, lastF:null});
+const mkDet = () => ({guard:null, state:'ready', lastSeen:-9, prev:null, peak:null, pend:null, trigT:0, coolT:0, lastPunchT:-9, lastF:null, prevR:1});
 const det = {L:mkDet(), R:mkDet()};
-function thresholds(){ const s = (E ? E.p : prof()).sens || 1; return {r:1 + 0.45/s, dx:1.0/s, up:1.1/s, sp:1.1/s}; }
+function thresholds(){ const s = (E ? E.p : prof()).sens || 1; return {r:1 + 0.45/s, dx:1.0/s, up:1.1/s, sp:1.1/s, mv:0.32/s}; }
+let fps = 30, lastFT = 0; // measured camera frame rate
 
 function updDet(d, b, t, o, th){
   if (!b.found) {
+    d.pend = null;
     if (d.state === 'peak' && t - d.trigT > 0.06) return finalize(d, t, th);
-    if (t - d.lastSeen > 0.4) { d.guard = null; d.state = 'ready'; d.lastF = null; }
+    if (t - d.lastSeen > 0.4) { d.guard = null; d.state = 'ready'; d.lastF = null; d.pend = null; }
     return null;
   }
-  if (!d.guard || t - d.lastSeen > 0.4) { d.guard = {x:b.x, y:b.y, a:b.a}; d.lastSeen = t; d.prev = {x:b.x, y:b.y, t}; d.state = 'ready'; d.lastF = null; return null; }
+  if (!d.guard || t - d.lastSeen > 0.4) { d.guard = {x:b.x, y:b.y, a:b.a}; d.lastSeen = t; d.prev = {x:b.x, y:b.y, t}; d.state = 'ready'; d.lastF = null; d.pend = null; d.prevR = 1; return null; }
   d.lastSeen = t;
   const s = Math.sqrt(d.guard.a);
   const f = {r:b.a / d.guard.a, dx:(b.x - d.guard.x) / s, dy:(b.y - d.guard.y) / s};
-  const sp = Math.hypot(b.x - d.prev.x, b.y - d.prev.y) / s * (0.033 / Math.max(0.016, t - d.prev.t));
-  d.prev = {x:b.x, y:b.y, t};
+  const fk = 0.033 / Math.max(0.016, t - d.prev.t);
+  const sp = Math.hypot(b.x - d.prev.x, b.y - d.prev.y) / s * fk;
+  const mv = Math.max(sp, Math.abs(f.r - d.prevR) * 1.6 * fk); // how fast the glove is moving, incl. toward the camera
+  d.prev = {x:b.x, y:b.y, t}; d.prevR = f.r;
   let ev = null;
   if (d.state === 'ready') {
     const trig = f.r > th.r || Math.abs(f.dx) > th.dx || -f.dy > th.up || sp > th.sp;
     if (trig && t - d.lastPunchT > 0.16) {
       if (o.state === 'ready' && o.lastF && bodyMove(f, o.lastF, th)) { // whole body moved, not a punch
-        d.guard = {x:b.x, y:b.y, a:b.a}; if (o.prev) o.guard = {x:o.prev.x, y:o.prev.y, a:o.guard ? o.guard.a * (o.lastF.r || 1) : 1};
-      } else { d.state = 'peak'; d.trigT = t; d.peak = {r:f.r, dx:f.dx, up:-f.dy, sp, x:b.x, y:b.y}; }
+        d.guard = {x:b.x, y:b.y, a:b.a}; d.pend = null; if (o.prev) o.guard = {x:o.prev.x, y:o.prev.y, a:o.guard ? o.guard.a * (o.lastF.r || 1) : 1};
+      } else if (!d.pend && fps >= 22) { d.pend = {t, r:f.r, dx:f.dx, up:-f.dy, mv, x:b.x, y:b.y}; } // wait one more frame: a 1-frame blip is color flicker, not a punch
+      else if (d.pend && !(f.r - 1 > (th.r - 1)*0.6 || Math.abs(f.dx) > th.dx*0.6 || -f.dy > th.up*0.6)) { d.pend = null; } // glove snapped back = flicker
+      else { const p0 = d.pend || {t, r:f.r, dx:f.dx, up:-f.dy, mv, x:b.x, y:b.y}; d.pend = null;
+        d.state = 'peak'; d.trigT = p0.t; d.peak = {r:Math.max(p0.r, f.r), dx:Math.abs(f.dx) > Math.abs(p0.dx) ? f.dx : p0.dx, up:Math.max(p0.up, -f.dy), mv:Math.max(p0.mv, mv), x:b.x, y:b.y}; }
+    } else if (d.pend) { d.pend = null; // blip didn't hold
     } else if (sp < 0.35) {
       const k = 0.06; d.guard.x += (b.x - d.guard.x)*k; d.guard.y += (b.y - d.guard.y)*k; d.guard.a += (b.a - d.guard.a)*k;
     }
@@ -678,6 +686,7 @@ function updDet(d, b, t, o, th){
     let grew = false;
     if (f.r > pk.r) { pk.r = f.r; grew = true; } if (Math.abs(f.dx) > Math.abs(pk.dx)) { pk.dx = f.dx; grew = true; } if (-f.dy > pk.up) { pk.up = -f.dy; grew = true; }
     if (grew) { pk.x = b.x; pk.y = b.y; }
+    if (mv > pk.mv) pk.mv = mv;
     const falling = f.r < pk.r*0.85 + 0.15 && Math.abs(f.dx) < Math.abs(pk.dx)*0.85 + 0.1 && -f.dy < pk.up*0.85 + 0.1;
     if ((falling && t - d.trigT > 0.05) || t - d.trigT > 0.26) ev = finalize(d, t, th);
   } else if (d.state === 'cool') {
@@ -699,9 +708,12 @@ function finalize(d, t, th){
   let type = 'straight', best = sc.straight;
   if (sc.hook > best) { type = 'hook'; best = sc.hook; }
   if (sc.upper > best) { type = 'upper'; best = sc.upper; }
-  if (best < 0.8) type = 'straight'; // speed-only trigger
-  d.state = 'cool'; d.coolT = t; d.lastPunchT = d.trigT;
-  return {t:d.trigT, type, x:pk.x, y:pk.y};
+  d.state = 'cool'; d.coolT = t; // must come back to guard before this hand can score again
+  // A real punch has to actually extend (grow toward the camera, swing sideways, or drive up) AND get there fast.
+  // A resting guard hand that twitches, drifts, or flickers fails one of these and is ignored.
+  if (best < 1 || pk.mv < th.mv) return null;
+  d.lastPunchT = d.trigT;
+  return {t:d.trigT, type, x:pk.x, y:pk.y, str:best};
 }
 
 const flash = {L:-9, R:-9};
@@ -709,6 +721,8 @@ function processFrame(t){
   if (!pctx || video.readyState < 2) return;
   if (video.currentTime === lastVT) return;
   lastVT = video.currentTime;
+  if (lastFT) { const dt = t - lastFT; if (dt > 0.005 && dt < 0.5) fps += (1/dt - fps) * 0.1; } lastFT = t;
+  if ((video.videoWidth > video.videoHeight) !== (W > H)) { setupDims(); det.L = mkDet(); det.R = mkDet(); body.ok = false; } // phone rotated
   pctx.drawImage(video, 0, 0, W, H);
   lastImg = pctx.getImageData(0, 0, W, H);
   detect(lastImg.data);
@@ -718,30 +732,75 @@ function processFrame(t){
     const ev = updDet(det[h], blobs[h], t, det[h === 'L' ? 'R' : 'L'], th);
     if (ev) { flash[h] = t; onPunch(h, ev.type, ev.t, ev); }
   }
+  runPose(t);
   drawOverlay(t);
   if (showMask) drawMask();
   if ($('#setup').classList.contains('active')) setupStatus(t);
   $('#dotG').classList.toggle('on', blobs.L.found); $('#dotY').classList.toggle('on', blobs.R.found);
 }
-/* ----- Target mode geometry (camera pixels, before mirroring) ----- */
+/* ----- Body tracking (MediaPipe Pose) — places targets from YOUR head and shoulders ----- */
+const MP_VER = '1.2.3', MP_CDN = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`;
+const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
+let poseLM = null, poseState = 'off', lastPoseT = -9, poseEvery = 0.2, poseFails = 0;
+const body = {ok:false, t:-9, x:0, y:0, sw:0, hx:0, hy:0, headK:0.5};
+async function initPose(){
+  if (poseState !== 'off') return; poseState = 'loading';
+  try {
+    const mp = await import(MP_CDN + '/vision_bundle.mjs');
+    const fs = await mp.FilesetResolver.forVisionTasks(MP_CDN + '/wasm');
+    const opts = dl => ({baseOptions:{modelAssetPath:POSE_MODEL, delegate:dl}, runningMode:'VIDEO', numPoses:1,
+      minPoseDetectionConfidence:0.5, minPosePresenceConfidence:0.5, minTrackingConfidence:0.5});
+    try { poseLM = await mp.PoseLandmarker.createFromOptions(fs, opts('GPU')); }
+    catch(e) { poseLM = await mp.PoseLandmarker.createFromOptions(fs, opts('CPU')); }
+    poseState = 'ready';
+  } catch(e) { poseState = 'failed'; console.warn('Body tracker unavailable', e); }
+}
+function runPose(t){
+  // Body moves slowly, so check it only a few times a second and never mid-punch (keeps glove tracking smooth).
+  if (poseState !== 'ready' || t - lastPoseT < poseEvery) return;
+  if (det.L.state === 'peak' || det.R.state === 'peak' || det.L.pend || det.R.pend) return;
+  lastPoseT = t;
+  let res; const t0 = performance.now();
+  try { res = poseLM.detectForVideo(video, performance.now()); } catch(e) { if (++poseFails > 5) poseState = 'failed'; return; }
+  const ms = performance.now() - t0; poseEvery = ms > 60 ? 0.4 : ms > 35 ? 0.28 : 0.2; // slow phone → check less often
+  const lm = res && res.landmarks && res.landmarks[0]; if (!lm) return;
+  const vis = i => lm[i].visibility == null ? 1 : lm[i].visibility;
+  if (vis(11) < 0.5 || vis(12) < 0.5) return;
+  const ls = lm[11], rs = lm[12];
+  const sx = (ls.x + rs.x) / 2 * W, sy = (ls.y + rs.y) / 2 * H, sw = Math.hypot((ls.x - rs.x) * W, (ls.y - rs.y) * H);
+  if (sw < Math.max(W, H) * 0.04) return;
+  // Gloves in guard often cover the face. Learn where the nose sits above the shoulders while it's visible,
+  // then keep using that when it's hidden.
+  const nv = vis(0) > 0.75;
+  if (nv) { const k = (sy - lm[0].y * H) / sw; if (k > 0.2 && k < 1) body.headK += (k - body.headK) * 0.25; }
+  const hx = nv ? lm[0].x * W : sx, hy = sy - body.headK * sw;
+  const snap = !body.ok || t - body.t > 1.5, a = snap ? 1 : 0.4, b = snap ? 1 : 0.15;
+  body.x += (sx - body.x) * a; body.y += (sy - body.y) * a; body.hx += (hx - body.hx) * a; body.hy += (hy - body.hy) * a;
+  body.sw += (sw - body.sw) * b; body.ok = true; body.t = t;
+}
+const bodyFresh = () => body.ok && now() - body.t < 2;
+
+/* ----- Target mode geometry (camera pixels, before mirroring). u = one shoulder width. ----- */
 let lastHead = null;
 function headRef(){
+  if (bodyFresh()) { lastHead = {x:body.hx, y:body.hy, u:body.sw, chest:body.y + 0.8*body.sw}; return lastHead; }
   const gL = det.L.guard, gR = det.R.guard;
-  if (gL && gR) {
-    const sz = (Math.sqrt(gL.a) + Math.sqrt(gR.a)) / 2;
-    lastHead = {x:(gL.x + gR.x) / 2, y:Math.min(gL.y, gR.y) - 0.5*sz, s:sz};
+  if (gL && gR) { // fallback: guess from where the gloves rest in guard (head sits above them)
+    const sz = (Math.sqrt(gL.a) + Math.sqrt(gR.a)) / 2, u = sz * 2.4, hy = Math.min(gL.y, gR.y) - 0.45*u;
+    lastHead = {x:(gL.x + gR.x) / 2, y:hy, u, chest:hy + 1.3*u};
   }
-  return lastHead || {x:W/2, y:H*0.38, s:Math.max(W, H)*0.07};
+  if (lastHead) return lastHead;
+  const u = Math.max(W, H) * 0.18; return {x:W/2, y:H*0.3, u, chest:H*0.3 + 1.3*u};
 }
 function sideOf(hand, hd){ const g = det[hand].guard; const d = g ? Math.sign(g.x - hd.x) : 0; return d || (hand === 'L' ? 1 : -1); }
 function targetFor(e, hd){
-  const sd = sideOf(e.hand, hd), s = hd.s;
+  const sd = sideOf(e.hand, hd), u = hd.u;
   let x, y;
-  if (e.type === 'hook') { x = hd.x - sd*0.15*s; y = hd.y + 0.15*s; }
-  else if (e.type === 'upper') { x = hd.x + sd*0.3*s; y = hd.y + 0.1*s; }
-  else { x = hd.x + sd*0.6*s; y = hd.y + 0.25*s; }
-  if (e.body) y += 2.2*s;
-  return {x, y, r:s, tol:1.9*s};
+  if (e.type === 'hook') { x = hd.x - sd*0.2*u; y = hd.y; }            // hook finishes across the center line
+  else if (e.type === 'upper') { x = hd.x + sd*0.1*u; y = hd.y + 0.3*u; } // under the chin
+  else { x = hd.x + sd*0.12*u; y = hd.y + 0.05*u; }                      // straight to the face
+  if (e.body) y = hd.chest + (e.type === 'upper' ? -0.1*u : 0);
+  return {x, y, r:0.3*u, tol:0.6*u};
 }
 function drawTargets(t){
   const w = E && E.win; if (!w || !w.targets || E.paused) return;
@@ -761,13 +820,18 @@ function drawTargets(t){
     octx.save(); octx.translate(tg.x*k, tg.y*k); octx.scale(-1, 1); octx.textAlign = 'center';
     octx.fillStyle = `rgba(255,255,255,${a})`; octx.font = `900 ${Math.round(rr*0.62)}px -apple-system,sans-serif`; octx.textBaseline = 'middle';
     octx.fillText(j < cur ? (hitOk ? '🎯' : '✓') : String(j + 1), 0, 2);
-    if (j === cur) { octx.font = '800 22px -apple-system,sans-serif'; octx.fillStyle = `rgb(${col})`; octx.fillText((e.body ? 'BODY ' : '') + SHORT[e.n], 0, rr + 18); }
+    if (j === cur) { octx.font = `800 ${Math.max(24, Math.round(rr*0.42))}px -apple-system,sans-serif`; octx.fillStyle = `rgb(${col})`; octx.fillText((e.body ? 'BODY ' : '') + SHORT[e.n], 0, rr + 18); }
     octx.restore();
   });
 }
 function drawOverlay(t){
   const k = 3; octx.clearRect(0, 0, ov.width, ov.height);
   if (E && E.running) drawTargets(t);
+  else if (bodyFresh()) { // setup screen: show what the body tracker sees
+    const u = body.sw*k; octx.lineWidth = 3; octx.strokeStyle = 'rgba(255,255,255,.55)'; octx.setLineDash([8,8]);
+    octx.beginPath(); octx.moveTo(body.x*k - u/2, body.y*k); octx.lineTo(body.x*k + u/2, body.y*k); octx.stroke();
+    octx.beginPath(); octx.arc(body.hx*k, body.hy*k, u*0.3, 0, Math.PI*2); octx.stroke(); octx.setLineDash([]);
+  }
   for (const h of ['L','R']) {
     const b = blobs[h], col = h === 'L' ? '#38d46c' : '#f0e637';
     if (!b.found) continue;
@@ -831,7 +895,8 @@ function setupStatus(t){
     dist = sz > 0.13 ? '<span class="pill warn">Step back a bit</span>' : sz < 0.035 ? '<span class="pill warn">Come a little closer</span>' : '<span class="pill okG">Good distance ✓</span>';
     if (!readySince) readySince = t;
   } else readySince = 0;
-  $('#sStatus').innerHTML = `<span class="pill ${gOk?'okG':''}">${gOk?'✓':'…'} Green glove</span><span class="pill ${yOk?'okY':''}">${yOk?'✓':'…'} Yellow glove</span>${dist}`;
+  const bp = poseState === 'loading' ? '<span class="pill">… Loading body tracker</span>' : poseState === 'failed' ? '<span class="pill warn">Body tracker off — targets use gloves</span>' : bodyFresh() ? '<span class="pill okG">✓ Body</span>' : '<span class="pill">… Show head &amp; shoulders</span>';
+  $('#sStatus').innerHTML = `<span class="pill ${gOk?'okG':''}">${gOk?'✓':'…'} Green glove</span><span class="pill ${yOk?'okY':''}">${yOk?'✓':'…'} Yellow glove</span>${bp}${dist}`;
 }
 $('#tMask').onclick = () => { showMask = !showMask; maskC.classList.toggle('on', showMask); $('#tMask').classList.toggle('on', showMask); $('#tMask').textContent = showMask ? 'Hide color mask' : 'Show color mask'; };
 $('#tCam').onclick = async () => {
@@ -952,7 +1017,9 @@ function onPunch(hand, type, t, ev){
   if (!s || s.k === 'rest' || s.k === 'prep' || s.k === 'move') return;
   const st = E.st; st.punches++; st[hand]++; st.type[type]++; st.roundP++;
   if (E.win && t >= E.win.start - 0.2 && t <= E.win.end) {
-    const j = E.win.got.length, g = {hand, type, t2:now(), on:false};
+    const j = E.win.got.length, xp = E.win.exp[j];
+    if (xp && hand !== xp.hand && ev && ev.str < 1.5) return; // only the called hand counts, unless it was clearly a real punch with the wrong hand
+    const g = {hand, type, t2:now(), on:false};
     const tg = E.win.targets && E.win.targets[j];
     if (tg && ev && ev.x != null && hand === E.win.exp[j].hand) {
       g.on = Math.hypot(ev.x - tg.x, ev.y - tg.y) < tg.tol;
