@@ -13,11 +13,18 @@ The API key comes from ELEVENLABS_API_KEY and is never saved.
 import json, os, re, sys, time, urllib.request, urllib.error
 
 import getpass
+KEYFILE = os.path.expanduser("~/.elevenlabs_key")  # private file on this Mac only (never in the repo)
 KEY = os.environ.get("ELEVENLABS_API_KEY", "").strip()
 if not KEY or "paste" in KEY.lower():
-    KEY = getpass.getpass("Paste your ElevenLabs API key (it won't show as you paste), then press Enter: ").strip()
+    KEY = open(KEYFILE).read().strip() if os.path.exists(KEYFILE) else ""
 if not KEY:
-    sys.exit("No key entered.")
+    KEY = getpass.getpass("Paste your ElevenLabs API key (it won't show as you paste), then press Enter: ").strip()
+    if not KEY:
+        sys.exit("No key entered.")
+    if input("Save it on this Mac so you never have to paste it again? [Y/n] ").strip().lower() != "n":
+        fd = os.open(KEYFILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.write(fd, KEY.encode()); os.close(fd)
+        print(f"Saved to {KEYFILE} (only your user account can read it).")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PHRASES = json.load(open(os.path.join(ROOT, "tools", "phrases.json")))
 PACKS = json.load(open(os.path.join(ROOT, "tools", "voice_packs.json")))
@@ -66,7 +73,8 @@ for pack, cfg in PACKS.items():
                 except urllib.error.HTTPError as e:
                     msg = e.read().decode(errors="ignore")[:200]
                     if e.code == 401:
-                        sys.exit("   ✗ ElevenLabs rejected the API key (401). Copy it again from elevenlabs.io > Profile > API Keys.")
+                        if os.path.exists(KEYFILE): os.remove(KEYFILE)
+                        sys.exit("   ✗ ElevenLabs rejected the API key (401). Run again and paste it fresh from elevenlabs.io > Profile > API Keys.")
                     if e.code == 429 and attempt < 2:
                         time.sleep(3); continue
                     sys.exit(f"   ✗ {k}: HTTP {e.code} {msg}")
