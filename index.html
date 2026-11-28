@@ -186,6 +186,10 @@ input[type=range]{width:100%}
   <div class="btnrow"><button class="btn main" id="pSave">Save</button><button class="btn danger" id="pDel">Delete boxer</button></div>
   <div class="label">Glove colors</div>
   <div class="card"><p>Colors tune themselves when you tap a glove on the camera screen. If tracking acts weird, reset them here.</p><div style="margin-top:10px"><button class="btn sm" id="resetColors">Reset glove colors</button></div></div>
+  <div class="label">Speaker (Sonos / AirPlay)</div>
+  <div class="card"><p>Turn this on to send the coach and sounds to AirPlay. Then pick your speaker in Control Center.</p>
+    <div style="margin-top:10px"><button class="btn sm" id="apBtn">AirPlay mode: OFF</button></div>
+    <div class="field" style="margin-top:12px"><label>Speaker delay <span id="apDelV"></span></label><input type="range" id="apDel" min="0" max="3" step="0.1"><div class="note">Sonos over AirPlay plays about 2 s late. Set this so scoring waits for the call you hear. Leave at 0 for the phone speaker or Bluetooth.</div></div></div>
 </div></section>
 
 <!-- SETUP -->
@@ -476,16 +480,63 @@ $('#pDel').onclick = () => {
   S.profiles = S.profiles.filter(x => x.id !== editP.id); S.history = S.history.filter(h => h.pid !== editP.id);
   S.active = S.profiles[0].id; save(); show('home');
 };
+function apUI(){ $('#apBtn').textContent = 'AirPlay mode: ' + (S.airplay ? 'ON' : 'OFF'); $('#apBtn').classList.toggle('on', !!S.airplay); $('#apDel').value = S.spkDelay || 0; $('#apDelV').textContent = (+(S.spkDelay || 0)).toFixed(1) + ' s'; }
+$('#apBtn').onclick = () => { S.airplay = !S.airplay; save(); apUI(); ac(); toast(S.airplay ? 'AirPlay mode on — pick your Sonos in Control Center' : 'AirPlay mode off'); };
+$('#apDel').oninput = e => { S.spkDelay = +e.target.value; save(); apUI(); };
+apUI();
+const spkDelay = () => S.airplay ? (+S.spkDelay || 0) : 0;
 $('#resetColors').onclick = () => { S.colors = JSON.parse(JSON.stringify(DEFAULT_COLORS)); save(); toast('Glove colors reset'); };
 
 /* ================= AUDIO + VOICE ================= */
 let AC = null;
-function ac(){ if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) {} } if (AC && AC.state === 'suspended') AC.resume(); return AC; }
+function ac(){ if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) {} } if (AC && AC.state === 'suspended') AC.resume(); unlockSinks(); return AC; }
+/* AirPlay mode: iOS only sends normal media playback to AirPlay, not Web Audio. So in that mode every
+   sound is mixed offline into a short WAV file and played through a regular <audio> element. */
+const SR = 44100, SINK = {};
+let sinksUnlocked = false;
+function wavURL(buf){
+  const d = buf.getChannelData(0), n = d.length, ab = new ArrayBuffer(44 + n*2), v = new DataView(ab);
+  const ws = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  ws(0,'RIFF'); v.setUint32(4, 36 + n*2, true); ws(8,'WAVEfmt '); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+  v.setUint32(24, buf.sampleRate, true); v.setUint32(28, buf.sampleRate*2, true); v.setUint16(32,2,true); v.setUint16(34,16,true); ws(36,'data'); v.setUint32(40, n*2, true);
+  for (let i = 0; i < n; i++) { const x = Math.max(-1, Math.min(1, d[i])); v.setInt16(44 + i*2, x < 0 ? x*0x8000 : x*0x7fff, true); }
+  return URL.createObjectURL(new Blob([ab], {type:'audio/wav'}));
+}
+function sink(ch){
+  if (!SINK[ch]) { const a = new Audio(); a.setAttribute('playsinline', ''); a.preload = 'auto'; SINK[ch] = {el:a, url:null}; }
+  return SINK[ch];
+}
+function unlockSinks(){
+  if (!S.airplay || sinksUnlocked) return;
+  sinksUnlocked = true;
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch(e) {}
+  try { if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({title:'Glove Up', artist:'Boxing coach'}); } catch(e) {}
+  const sil = new AudioBuffer({length:2205, sampleRate:SR, numberOfChannels:1}), u = wavURL(sil);
+  ['voice','sfx'].forEach(ch => { const s = sink(ch); s.el.src = u; s.el.play().catch(() => { sinksUnlocked = false; }); });
+}
+function playMedia(ch, dur, build){ // render a little audio graph offline, then play it as a file
+  const oc = new OfflineAudioContext(1, Math.max(1, Math.ceil((dur + 0.05) * SR)), SR);
+  build(oc, oc.destination);
+  return oc.startRendering().then(buf => {
+    const s = sink(ch); if (s.url) URL.revokeObjectURL(s.url);
+    s.url = wavURL(buf); s.el.src = s.url; s.el.currentTime = 0; return s.el.play();
+  }).catch(e => console.warn('airplay audio', e));
+}
+let toneQ = [], toneT = 0;
+function flushTones(){
+  const q = toneQ; toneQ = []; toneT = 0; if (!q.length) return;
+  const end = Math.max(...q.map(x => x.when + x.dur + 0.05));
+  playMedia('sfx', end, (c, out) => q.forEach(x => mkTone(c, out, x.f, x.dur, x.type, x.vol, x.when)));
+}
+function mkTone(a, out, f, dur, type, vol, t0){
+  const o = a.createOscillator(), g = a.createGain();
+  o.type = type; o.frequency.value = f; g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+  o.connect(g); g.connect(out); o.start(t0); o.stop(t0 + dur + 0.05);
+}
 function tone(f, dur, type='sine', vol=0.3, when=0){
   const a = ac(); if (!a) return;
-  const o = a.createOscillator(), g = a.createGain(), t0 = a.currentTime + when;
-  o.type = type; o.frequency.value = f; g.gain.setValueAtTime(vol, t0); g.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
-  o.connect(g); g.connect(a.destination); o.start(t0); o.stop(t0 + dur + 0.05);
+  if (S.airplay) { toneQ.push({f, dur, type, vol, when}); if (!toneT) toneT = setTimeout(flushTones, 0); return; } // batch a bell/beep group into one file
+  mkTone(a, a.destination, f, dur, type, vol, a.currentTime + when);
 }
 const bell = n => { for (let i = 0; i < n; i++) { tone(1180, 1.1, 'sine', 0.35, i*0.32); tone(2360, 0.5, 'sine', 0.1, i*0.32); } };
 const clack = () => { tone(2600, 0.04, 'square', 0.25); tone(2600, 0.04, 'square', 0.25, 0.14); };
@@ -544,7 +595,7 @@ function clipSeq(text, pk){
   }
   return out.length ? out : null;
 }
-function stopClips(){ while (ACTIVE.length) { try { ACTIVE.pop().stop(); } catch(e) {} } }
+function stopClips(){ while (ACTIVE.length) { try { ACTIVE.pop().stop(); } catch(e) {} } if (SINK.voice) try { SINK.voice.el.pause(); } catch(e) {} }
 function speak(text, rate, interrupt, who){
   const p = who || (E ? E.p : prof()), mode = voiceMode(p);
   if (mode === 'off') return 0;
@@ -557,6 +608,11 @@ function speak(text, rate, interrupt, who){
       if (interrupt) stopClips();
       try { speechSynthesis.cancel(); } catch(e) {}
       const gap = p.level === 'kid' ? 0.16 : p.level === 'pro' ? 0.03 : 0.07;
+      if (S.airplay) { // one file per callout, played through the AirPlay-able <audio> element
+        let tt = 0; const at = seq.map(b => { const x = tt; tt += b.duration + gap; return x; });
+        playMedia('voice', tt, (c, out) => seq.forEach((b, i) => { const src = c.createBufferSource(); src.buffer = b; src.connect(out); src.start(at[i]); }));
+        return tt + 0.05;
+      }
       let t0 = a.currentTime + 0.03;
       for (const b of seq) {
         const src = a.createBufferSource(); src.buffer = b; src.connect(a.destination); src.start(t0);
@@ -958,7 +1014,7 @@ function nextSeg(t){
   else if (s.k === 'random') { say = (s.first ? 'Round ' + s.round + '. ' : '') + 'Combos on my call.'; extra = 0.4; }
   if (s.k === 'free' && s.first) say = 'Round ' + s.round + '. ' + say;
   const sd = speak(say, rate, true);
-  E.nextCall = t + (sd > 0 ? sd + 0.15 : 0.25 + say.split(/\s+/).length * 0.42 / rate) + extra;
+  E.nextCall = t + (sd > 0 ? sd + 0.15 : 0.25 + say.split(/\s+/).length * 0.42 / rate) + extra + spkDelay();
   $('#hudBlock').textContent = segLabel(s);
 }
 function big(a, b){ $('#hudBig').innerHTML = esc(a) + (b ? `<small>${esc(b)}</small>` : ''); }
@@ -977,7 +1033,8 @@ function callCombo(t, s){
   const est = sd > 0 ? sd + 0.05 : 0.25 + text.split(/\s+/).length * 0.42 / pace.rate;
   const nP = c.filter(x => !x.def).length, nD = c.length - nP;
   const dur = est + (nP * pace.pp + nD * 0.6 + pace.gap) * mult;
-  E.win = {exp:c.filter(x => !x.def).map(x => ({hand:handFor(x.n, p), type:TYPE[x.n], n:x.n, body:x.body})), start:t + est*0.3, end:t + dur, got:[]};
+  const dl = spkDelay(); // what you hear lags this much on AirPlay, so the scoring window waits too
+  E.win = {exp:c.filter(x => !x.def).map(x => ({hand:handFor(x.n, p), type:TYPE[x.n], n:x.n, body:x.body})), start:t + est*0.3 + dl, end:t + dur + dl, got:[]};
   const tgtMode = E.cam && (p.mode || 'target') === 'target';
   if (tgtMode) { const hd = headRef(); E.win.targets = E.win.exp.map(e => targetFor(e, hd)); }
   $('#hudCall').classList.toggle('mini', tgtMode);
