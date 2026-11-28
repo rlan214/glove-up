@@ -260,6 +260,17 @@ const NAME = {1:'jab',2:'cross',3:'hook',4:'hook',5:'upper',6:'upper'}; // short
 const SHORT = {1:'JAB',2:'CROSS',3:'HOOK',4:'HOOK',5:'UPPER',6:'UPPER'};
 const NUMW = ['zero','one','two','three','four','five','six'];
 const DEFS = {slip:'slip', roll:'roll', duck:'duck', pull:'pull'};
+// What to do in freestyle blocks (said once at the start + shown on screen), then short cues during the block
+const FREE_TIPS = {
+  coast:'Light punches, any combo you like. Keep your feet moving and breathe.',
+  power:'Throw your hardest punches. Turn your hips into every one, and take a breath between them.',
+  burnout:'Fast straight punches, nonstop. Left, right, left, right. Speed, not power.'
+};
+const FREE_CUES = {
+  coast:['Keep moving.', 'Nice and relaxed.', 'Hands back to your chin.', 'Breathe.'],
+  power:['Turn those hips!', 'Sit down on your punches!', 'Make every one count!', 'Hands back to your chin.'],
+  burnout:['Faster!', "Don't stop!", 'Keep those hands moving!', 'Push through it!']
+};
 
 const D = (combo, dur) => ({k:'drill', combo, dur});
 const R = (dur, pool) => ({k:'random', pool, dur});
@@ -1009,12 +1020,13 @@ function nextSeg(t){
   if (s.k === 'prep') { say = 'Hands up. Get ready.'; big('GET READY', 'Gloves up in guard'); }
   else if (s.k === 'rest') { const nr = E.segs.find((x, j) => j > E.i && x.first); say = 'Rest. Shake it out.' + (s.dur >= 20 ? ' Breathe.' : ''); big('REST', nr ? 'Round ' + nr.round + ' up next' : ''); }
   else if (s.k === 'move') { say = s.name + '!'; big(s.name.toUpperCase(), 'No punches — just this move'); }
-  else if (s.k === 'free') { say = (s.label || 'Freestyle') + (s.int === 'burnout' ? '' : ''); big(s.int === 'burnout' ? '🔥 BURNOUT' : s.int === 'power' ? '💥 POWER' : 'FREESTYLE', s.label || 'Throw what you want'); }
+  else if (s.k === 'free') { const tip = FREE_TIPS[s.int] || FREE_TIPS.coast; say = (s.label || 'Freestyle').replace(/[.!?\s]*$/, '!') + ' ' + tip; big(s.int === 'burnout' ? '🔥 BURNOUT' : s.int === 'power' ? '💥 POWER' : 'FREESTYLE', tip); E.ten = false; }
   else if (s.k === 'drill') { say = (s.first ? 'Round ' + s.round + '. ' : '') + 'Drill. ' + sayCombo(parseCombo(s.combo), p) + '. On my call.'; extra = 0.6; }
   else if (s.k === 'random') { say = (s.first ? 'Round ' + s.round + '. ' : '') + 'Combos on my call.'; extra = 0.4; }
   if (s.k === 'free' && s.first) say = 'Round ' + s.round + '. ' + say;
   const sd = speak(say, rate, true);
   E.nextCall = t + (sd > 0 ? sd + 0.15 : 0.25 + say.split(/\s+/).length * 0.42 / rate) + extra + spkDelay();
+  E.nextCheer = E.nextCall + 6;
   $('#hudBlock').textContent = segLabel(s);
 }
 function big(a, b){ $('#hudBig').innerHTML = esc(a) + (b ? `<small>${esc(b)}</small>` : ''); }
@@ -1097,6 +1109,11 @@ function tick(t){
   if (E.win && t >= E.win.end) evaluate();
   if ((s.k === 'drill' || s.k === 'random') && !E.win && t >= E.nextCall && s.dur - el > 2.2) callCombo(t, s);
   if (s.last && !E.warned && s.dur - el <= 10 && s.dur >= 15) { E.warned = true; clack(); }
+  if (s.k === 'free') { // freestyle: short coaching cues so it never goes silent
+    const left = s.dur - el;
+    if (!E.ten && left <= 10.5 && left > 8 && s.dur >= 20) { E.ten = true; speak('Ten seconds!', PACE[E.p.level].rate, false); E.nextCheer = t + 5; }
+    else if (t >= E.nextCheer && left > 4) { const pool = FREE_CUES[s.int] || FREE_CUES.coast; let c; do { c = pool[Math.floor(Math.random()*pool.length)]; } while (pool.length > 1 && c === E.lastCue); E.lastCue = c; speak(c, PACE[E.p.level].rate, false); E.nextCheer = t + 8 + Math.random()*3; }
+  }
   // HUD
   const inRound = s.round > 0 && !s.warm && s.k !== 'rest';
   $('#hudRound').textContent = s.k === 'prep' ? 'GET READY' : s.warm ? 'WARM-UP' : s.k === 'rest' ? 'REST' : 'ROUND ' + s.round + ' / ' + E.w.rounds.length;
