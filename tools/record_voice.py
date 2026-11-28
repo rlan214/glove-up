@@ -46,6 +46,10 @@ for pack, cfg in PACKS.items():
     out = os.path.join(ROOT, "audio", pack)
     os.makedirs(out, exist_ok=True)
     manifest = {}
+    for f in os.listdir(out):  # clean up empty clips left by a failed run
+        fp = os.path.join(out, f)
+        if f.endswith(".mp3") and os.path.getsize(fp) == 0:
+            os.remove(fp)
     todo = [(k, t) for k, t in PHRASES.items() if not os.path.exists(os.path.join(out, slug(k) + ".mp3"))]
     print(f"{cfg['name']} ({pack}): {len(todo)} new clips, {sum(len(t) for _, t in todo)} characters")
     for k, t in PHRASES.items():
@@ -54,7 +58,8 @@ for pack, cfg in PACKS.items():
         if not os.path.exists(path):
             for attempt in range(3):
                 try:
-                    open(path, "wb").write(tts(cfg["voice_id"], t))
+                    data = tts(cfg["voice_id"], t)  # only write the file once the clip actually arrived
+                    open(path, "wb").write(data)
                     chars += len(t)
                     print(f"   ✓ {k}")
                     break
