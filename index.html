@@ -765,8 +765,10 @@ function updDet(d, b, t, o, th){
   return ev;
 }
 function bodyMove(f, of, th){
-  const sameSide = Math.abs(f.dx) > th.dx*0.9 && Math.abs(of.dx) > th.dx*0.6 && Math.sign(f.dx) === Math.sign(of.dx);
-  const bothGrow = f.r > th.r*0.95 && of.r > 1 + (th.r - 1)*0.6;
+  // "about the same amount" both ways — if one glove moves much more, that one is punching, not the body
+  const similar = (m, om) => om > m*0.75 && om < m/0.75;
+  const sameSide = Math.abs(f.dx) > th.dx*0.9 && Math.abs(of.dx) > th.dx*0.6 && Math.sign(f.dx) === Math.sign(of.dx) && similar(Math.abs(f.dx), Math.abs(of.dx));
+  const bothGrow = f.r > th.r*0.95 && of.r > 1 + (th.r - 1)*0.6 && similar(f.r - 1, of.r - 1);
   const bothUp = -f.dy > th.up*0.9 && -of.dy > Math.max(th.up*0.5, -f.dy*0.75) && -of.dy < -f.dy/0.75; // both rising about the same amount (if one rises much more, that one is punching) // legs driving the whole body up (e.g. rising out of a dip)
   return sameSide || bothGrow || bothUp;
 }
