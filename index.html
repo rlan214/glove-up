@@ -767,14 +767,15 @@ function updDet(d, b, t, o, th){
 function bodyMove(f, of, th){
   const sameSide = Math.abs(f.dx) > th.dx*0.9 && Math.abs(of.dx) > th.dx*0.6 && Math.sign(f.dx) === Math.sign(of.dx);
   const bothGrow = f.r > th.r*0.95 && of.r > 1 + (th.r - 1)*0.6;
-  const bothUp = -f.dy > th.up*0.9 && -of.dy > Math.max(th.up*0.5, -f.dy*0.6); // legs driving the whole body up (e.g. rising out of a dip)
+  const bothUp = -f.dy > th.up*0.9 && -of.dy > Math.max(th.up*0.5, -f.dy*0.75) && -of.dy < -f.dy/0.75; // both rising about the same amount (if one rises much more, that one is punching) // legs driving the whole body up (e.g. rising out of a dip)
   return sameSide || bothGrow || bothUp;
 }
 function finalize(d, t, th, o){
   const pk = d.peak;
   // Right after (or during) the other hand's punch, your body moves too (rising out of an uppercut dip,
   // turning for a cross) and drags this glove along. Only count this glove then if it clearly punched.
-  const crowded = o && (o.state === 'peak' || t - o.lastPunchT < 0.4);
+  const score = q => Math.max((q.r - 1)/(th.r - 1), Math.abs(q.dx)/th.dx, q.up/th.up);
+  const ob = !o ? 0 : o.state === 'peak' ? score(o.peak) : (t - o.lastPunchT < 0.4 ? (o.lastBest || 0) : 0);
   const sc = {straight:(pk.r - 1)/(th.r - 1), hook:Math.abs(pk.dx)/th.dx, upper:pk.up/th.up};
   let type = 'straight', best = sc.straight;
   if (sc.hook > best) { type = 'hook'; best = sc.hook; }
@@ -782,7 +783,8 @@ function finalize(d, t, th, o){
   d.state = 'cool'; d.coolT = t; // must come back to guard before this hand can score again
   // A real punch has to actually extend (grow toward the camera, swing sideways, or drive up) AND get there fast.
   // A resting guard hand that twitches, drifts, or flickers fails one of these and is ignored.
-  if (crowded && best < 1.6) return null;
+  d.lastBest = best;
+  if (ob && best < Math.max(1.6, ob*0.8)) return null; // smaller than the punch that's happening = body dragging this glove
   if (th.easy) { if (best < 0.8) type = 'straight'; } // kids: any quick move counts
   else if (best < 1 || pk.mv < th.mv) return null;
   d.lastPunchT = d.trigT;
