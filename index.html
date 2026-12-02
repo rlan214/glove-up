@@ -737,13 +737,16 @@ function updDet(d, b, t, o, th){
   let ev = null;
   if (d.state === 'ready') {
     const trig = f.r > th.r || Math.abs(f.dx) > th.dx || -f.dy > th.up || sp > th.sp;
-    if (trig && t - d.lastPunchT > 0.16) {
+    const hd = q => d.home ? Math.hypot(q.x - d.home.x, q.y - d.home.y) / s + Math.abs(Math.log(q.a / d.home.a)) * 2 : 0;
+    const goingHome = trig && t < (d.retUntil || 0) && d.home && hd(b) < hd(d.guard) * 0.7;
+    if (goingHome) { d.guard = {x:b.x, y:b.y, a:b.a}; d.pend = null; if (hd(b) < 0.6) d.retUntil = 0; } // that's the glove returning to guard
+    else if (trig && t - d.lastPunchT > 0.16) {
       if (o.state === 'ready' && o.lastF && bodyMove(f, o.lastF, th)) { // whole body moved, not a punch
         d.guard = {x:b.x, y:b.y, a:b.a}; d.pend = null; if (o.prev) o.guard = {x:o.prev.x, y:o.prev.y, a:o.guard ? o.guard.a * (o.lastF.r || 1) : 1};
       } else if (!d.pend && fps >= 22 && !th.easy) { d.pend = {t, r:f.r, dx:f.dx, up:-f.dy, mv, x:b.x, y:b.y}; } // wait one more frame: a 1-frame blip is color flicker, not a punch
       else if (d.pend && !(f.r - 1 > (th.r - 1)*0.6 || Math.abs(f.dx) > th.dx*0.6 || -f.dy > th.up*0.6)) { d.pend = null; } // glove snapped back = flicker
       else { const p0 = d.pend || {t, r:f.r, dx:f.dx, up:-f.dy, mv, x:b.x, y:b.y}; d.pend = null;
-        d.state = 'peak'; d.trigT = p0.t; d.peak = {r:Math.max(p0.r, f.r), dx:Math.abs(f.dx) > Math.abs(p0.dx) ? f.dx : p0.dx, up:Math.max(p0.up, -f.dy), mv:Math.max(p0.mv, mv), x:b.x, y:b.y}; }
+        d.home = {x:d.guard.x, y:d.guard.y, a:d.guard.a}; d.state = 'peak'; d.trigT = p0.t; d.peak = {r:Math.max(p0.r, f.r), dx:Math.abs(f.dx) > Math.abs(p0.dx) ? f.dx : p0.dx, up:Math.max(p0.up, -f.dy), mv:Math.max(p0.mv, mv), x:b.x, y:b.y}; }
     } else if (d.pend) { d.pend = null; // blip didn't hold
     } else if (sp < 0.35) {
       const k = 0.06; d.guard.x += (b.x - d.guard.x)*k; d.guard.y += (b.y - d.guard.y)*k; d.guard.a += (b.a - d.guard.a)*k;
@@ -759,7 +762,7 @@ function updDet(d, b, t, o, th){
   } else if (d.state === 'cool') {
     const back = f.r < 1 + (th.r - 1)*0.5 && Math.abs(f.dx) < th.dx*0.5 && -f.dy < th.up*0.5;
     if (back) d.state = 'ready';
-    else if (t - d.coolT > 0.7) { d.state = 'ready'; d.guard = {x:b.x, y:b.y, a:b.a}; }
+    else if (t - d.coolT > 0.7) { d.state = 'ready'; d.guard = {x:b.x, y:b.y, a:b.a}; d.retUntil = t + 1.5; } // glove parked away from guard; its trip home must not count as a punch
   }
   d.lastF = f;
   return ev;
