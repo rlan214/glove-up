@@ -722,7 +722,7 @@ let fps = 30, lastFT = 0; // measured camera frame rate
 function updDet(d, b, t, o, th){
   if (!b.found) {
     d.pend = null;
-    if (d.state === 'peak' && t - d.trigT > 0.06) return finalize(d, t, th);
+    if (d.state === 'peak' && t - d.trigT > 0.06) return finalize(d, t, th, o);
     if (t - d.lastSeen > 0.4) { d.guard = null; d.state = 'ready'; d.lastF = null; d.pend = null; }
     return null;
   }
@@ -755,7 +755,7 @@ function updDet(d, b, t, o, th){
     if (grew) { pk.x = b.x; pk.y = b.y; }
     if (mv > pk.mv) pk.mv = mv;
     const falling = f.r < pk.r*0.85 + 0.15 && Math.abs(f.dx) < Math.abs(pk.dx)*0.85 + 0.1 && -f.dy < pk.up*0.85 + 0.1;
-    if ((falling && t - d.trigT > 0.05) || t - d.trigT > 0.26) ev = finalize(d, t, th);
+    if ((falling && t - d.trigT > 0.05) || t - d.trigT > 0.26) ev = finalize(d, t, th, o);
   } else if (d.state === 'cool') {
     const back = f.r < 1 + (th.r - 1)*0.5 && Math.abs(f.dx) < th.dx*0.5 && -f.dy < th.up*0.5;
     if (back) d.state = 'ready';
@@ -767,10 +767,14 @@ function updDet(d, b, t, o, th){
 function bodyMove(f, of, th){
   const sameSide = Math.abs(f.dx) > th.dx*0.9 && Math.abs(of.dx) > th.dx*0.6 && Math.sign(f.dx) === Math.sign(of.dx);
   const bothGrow = f.r > th.r*0.95 && of.r > 1 + (th.r - 1)*0.6;
-  return sameSide || bothGrow;
+  const bothUp = -f.dy > th.up*0.9 && -of.dy > Math.max(th.up*0.5, -f.dy*0.6); // legs driving the whole body up (e.g. rising out of a dip)
+  return sameSide || bothGrow || bothUp;
 }
-function finalize(d, t, th){
+function finalize(d, t, th, o){
   const pk = d.peak;
+  // Right after (or during) the other hand's punch, your body moves too (rising out of an uppercut dip,
+  // turning for a cross) and drags this glove along. Only count this glove then if it clearly punched.
+  const crowded = o && (o.state === 'peak' || t - o.lastPunchT < 0.4);
   const sc = {straight:(pk.r - 1)/(th.r - 1), hook:Math.abs(pk.dx)/th.dx, upper:pk.up/th.up};
   let type = 'straight', best = sc.straight;
   if (sc.hook > best) { type = 'hook'; best = sc.hook; }
@@ -778,6 +782,7 @@ function finalize(d, t, th){
   d.state = 'cool'; d.coolT = t; // must come back to guard before this hand can score again
   // A real punch has to actually extend (grow toward the camera, swing sideways, or drive up) AND get there fast.
   // A resting guard hand that twitches, drifts, or flickers fails one of these and is ignored.
+  if (crowded && best < 1.6) return null;
   if (th.easy) { if (best < 0.8) type = 'straight'; } // kids: any quick move counts
   else if (best < 1 || pk.mv < th.mv) return null;
   d.lastPunchT = d.trigT;
@@ -865,7 +870,7 @@ function targetFor(e, hd){
   const sd = sideOf(e.hand, hd), u = hd.u;
   let x, y;
   if (e.type === 'hook') { x = hd.x - sd*0.2*u; y = hd.y; }            // hook finishes across the center line
-  else if (e.type === 'upper') { x = hd.x + sd*0.1*u; y = hd.y + 0.3*u; } // under the chin
+  else if (e.type === 'upper') { x = hd.x + sd*0.2*u; y = hd.y + 0.3*u; } // under the chin
   else { x = hd.x + sd*0.12*u; y = hd.y + 0.05*u; }                      // straight to the face
   if (e.body) y = hd.chest + (e.type === 'upper' ? -0.1*u : 0);
   return {x, y, r:0.3*u, tol:0.6*u};
